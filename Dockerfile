@@ -22,7 +22,8 @@ COPY package*.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --ignore-scripts
 
 # npm/npx/yarn/corepack are never used at runtime; their bundled deps are what Trivy flags.
-RUN rm -rf \
+RUN apk upgrade --no-cache \
+  && rm -rf \
   /usr/local/lib/node_modules/npm \
   /usr/local/lib/node_modules/corepack \
   /usr/local/bin/npm \
