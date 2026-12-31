@@ -3,13 +3,15 @@ import type { ToolResult } from "../../../src/tools/registry.js"
 
 const mocks = vi.hoisted(() => ({
   initializePicnicClient: vi.fn(),
-  sendRequest: vi.fn(),
+  getPage: vi.fn(),
+  getPromotions: vi.fn(),
   verifyPicnic2FACode: vi.fn(),
 }))
 
 vi.mock("../../../src/utils/picnic-client.js", () => ({
   getPicnicClient: () => ({
-    sendRequest: mocks.sendRequest,
+    app: { getPage: mocks.getPage },
+    catalog: { getPromotions: mocks.getPromotions },
   }),
   initializePicnicClient: mocks.initializePicnicClient,
   saveSession: vi.fn(),
@@ -89,6 +91,10 @@ function regularTile() {
   }
 }
 
+function fusionPage(body: unknown) {
+  return { format: "fusion", pageId: "promo-page-root", page: { body } }
+}
+
 async function loadTools() {
   vi.resetModules()
   const { toolRegistry } = await import("../../../src/tools/registry.js")
@@ -101,7 +107,7 @@ describe("promotions tools", () => {
     vi.resetAllMocks()
   })
 
-  it("fetches weekly Picnic promotions from the all-promos page", async () => {
+  it("fetches weekly Picnic promotions from the promotions page", async () => {
     const firstTile = promoTile({
       productId: "s100",
       promotionId: "promo-1",
@@ -110,37 +116,30 @@ describe("promotions tools", () => {
       price: 199,
       originalPrice: 249,
     })
-    mocks.sendRequest.mockResolvedValue({
-      layout: {
-        body: {
-          children: [
+    mocks.getPage.mockResolvedValue(
+      fusionPage({
+        children: [
+          firstTile,
+          regularTile(),
+          [
+            promoTile({
+              productId: "s200",
+              promotionId: "promo-2",
+              name: "Bonus pasta",
+              label: "1+1 gratis",
+              price: 239,
+            }),
             firstTile,
-            regularTile(),
-            [
-              promoTile({
-                productId: "s200",
-                promotionId: "promo-2",
-                name: "Bonus pasta",
-                label: "1+1 gratis",
-                price: 239,
-              }),
-              firstTile,
-            ],
           ],
-        },
-      },
-    })
+        ],
+      }),
+    )
 
     const toolRegistry = await loadTools()
     const result = await toolRegistry.executeTool("picnic_get_promotions", {})
     const payload = parseToolResult(result)
 
-    expect(mocks.sendRequest).toHaveBeenCalledWith(
-      "GET",
-      "/pages/promo-page-all-promos-redirect",
-      null,
-      true,
-    )
+    expect(mocks.getPage).toHaveBeenCalledWith("promo-page-root")
     expect(payload.promotions).toEqual([
       {
         product_id: "s100",
@@ -174,33 +173,31 @@ describe("promotions tools", () => {
   })
 
   it("paginates promotions after deduplicating repeated tiles", async () => {
-    mocks.sendRequest.mockResolvedValue({
-      layout: {
-        body: [
-          promoTile({
-            productId: "s100",
-            promotionId: "promo-1",
-            name: "Discount tomatoes",
-            label: "nu €1.99",
-            price: 199,
-          }),
-          promoTile({
-            productId: "s200",
-            promotionId: "promo-2",
-            name: "Bonus pasta",
-            label: "1+1 gratis",
-            price: 239,
-          }),
-          promoTile({
-            productId: "s300",
-            promotionId: "promo-3",
-            name: "Deal soap",
-            label: "2 voor €5",
-            price: 279,
-          }),
-        ],
-      },
-    })
+    mocks.getPage.mockResolvedValue(
+      fusionPage([
+        promoTile({
+          productId: "s100",
+          promotionId: "promo-1",
+          name: "Discount tomatoes",
+          label: "nu €1.99",
+          price: 199,
+        }),
+        promoTile({
+          productId: "s200",
+          promotionId: "promo-2",
+          name: "Bonus pasta",
+          label: "1+1 gratis",
+          price: 239,
+        }),
+        promoTile({
+          productId: "s300",
+          promotionId: "promo-3",
+          name: "Deal soap",
+          label: "2 voor €5",
+          price: 279,
+        }),
+      ]),
+    )
 
     const toolRegistry = await loadTools()
     const result = await toolRegistry.executeTool("picnic_get_promotions", {
@@ -224,77 +221,51 @@ describe("promotions tools", () => {
     })
   })
 
-  it("falls back to the promotions root when the legacy redirect is missing", async () => {
-    const tile = promoTile({
-      productId: "s100",
-      promotionId: "promo-1",
-      name: "Bio Mozzarella",
-      label: "25% Rabatt",
-      price: 111,
+  it("reads the tiles of a page that Picnic serves as RSC", async () => {
+    const tile = {
+      id: "s100",
+      name: "Mozzarella",
+      namePrefix: "Bio",
+      brand: "EDEKA",
+      displayPrice: 111,
       originalPrice: 149,
+      unitQuantity: "125g",
+      imageId: "image-s100",
+      labels: [{ position: "bottomLeft", type: "PROMO", text: "25% Rabatt" }],
+    }
+    mocks.getPage.mockResolvedValue({ format: "rsc", pageId: "promo-page-root", content: {} })
+    mocks.getPromotions.mockResolvedValue({
+      groups: [],
+      sections: [
+        { products: [tile] },
+        { products: [tile, { ...tile, id: "s200", originalPrice: null, labels: [] }] },
+      ],
     })
-    mocks.sendRequest
-      .mockRejectedValueOnce(
-        new Error("page with id 'promo-page-all-promos-redirect' was not found"),
-      )
-      .mockResolvedValueOnce({ body: [tile, tile, regularTile()] })
     const registry = await loadTools()
-    const payload = parseToolResult(
-      await registry.executeTool("picnic_get_promotions", { limit: 1 }),
-    )
-    expect(mocks.sendRequest).toHaveBeenNthCalledWith(
-      2,
-      "GET",
-      "/pages/promo-page-root",
-      null,
-      true,
-    )
-    expect(payload.source).toEqual({
-      pageId: "promo-page-root",
-      endpoint: "/pages/promo-page-root",
-    })
+    const payload = parseToolResult(await registry.executeTool("picnic_get_promotions", {}))
+    const product = {
+      product_id: "s100",
+      name: "EDEKA Bio Mozzarella",
+      price: 111,
+      unit: "125g",
+      image_id: "image-s100",
+    }
     expect(payload.promotions).toEqual([
-      expect.objectContaining({ product_id: "s100", price: 111, original_price: 149 }),
+      { ...product, promotion_label: "25% Rabatt", original_price: 149 },
+      { ...product, product_id: "s200" },
     ])
-    expect(payload.pagination).toEqual({
-      offset: 0,
-      limit: 1,
-      returned: 1,
-      total: 1,
-      hasMore: false,
-    })
-    expect(mocks.sendRequest).toHaveBeenCalledTimes(2)
   })
 
-  it.each(["Unauthorized", "fetch failed", "Internal Server Error", "Not Found"])(
-    "does not hide unrelated failures: %s",
-    async (message) => {
-      mocks.sendRequest.mockRejectedValue(new Error(message))
-      const registry = await loadTools()
-      await expect(registry.executeTool("picnic_get_promotions", {})).rejects.toThrow(message)
-      expect(mocks.sendRequest).toHaveBeenCalledTimes(1)
-    },
-  )
-
-  it("propagates a failure from the fallback page", async () => {
-    mocks.sendRequest
-      .mockRejectedValueOnce(
-        new Error("page with id 'promo-page-all-promos-redirect' was not found"),
-      )
-      .mockRejectedValueOnce(new Error("page with id 'promo-page-root' was not found"))
+  it("does not hide a failing page", async () => {
+    mocks.getPage.mockRejectedValue(new Error("Unauthorized"))
     const registry = await loadTools()
-    await expect(registry.executeTool("picnic_get_promotions", {})).rejects.toThrow(
-      "page with id 'promo-page-root' was not found",
-    )
-    expect(mocks.sendRequest).toHaveBeenCalledTimes(2)
+    await expect(registry.executeTool("picnic_get_promotions", {})).rejects.toThrow("Unauthorized")
   })
 
-  it("does not fall back for an empty but valid legacy page", async () => {
-    mocks.sendRequest.mockResolvedValue({ body: [] })
+  it("returns an empty list for a page without promotions", async () => {
+    mocks.getPage.mockResolvedValue(fusionPage([]))
     const registry = await loadTools()
     const payload = parseToolResult(await registry.executeTool("picnic_get_promotions", {}))
     expect(payload.promotions).toEqual([])
-    expect(payload.source.pageId).toBe("promo-page-all-promos-redirect")
-    expect(mocks.sendRequest).toHaveBeenCalledTimes(1)
   })
 })

@@ -6,17 +6,9 @@ import {
   saveSession,
   verifyPicnic2FACode,
 } from "../utils/picnic-client.js"
-import {
-  resolveRecipeId,
-  parseSellingGroupRecipe,
-  parseRecipeList,
-  buildRecipeSourceUrl,
-} from "../utils/recipe-parser.js"
-import {
-  buildShoppingList,
-  findMealCombinations,
-  parseRecipeIngredients,
-} from "../utils/recipe-meal-planning.js"
+import { resolveRecipeId, parseRecipeList, buildRecipeSourceUrl } from "../utils/recipe-parser.js"
+import { toRecipeIngredients, toRecipeResult } from "../utils/recipe-details.js"
+import { buildShoppingList, findMealCombinations } from "../utils/recipe-meal-planning.js"
 import { config } from "../config.js"
 
 /**
@@ -28,6 +20,9 @@ import { config } from "../config.js"
  * - Cart data is filtered to reduce verbosity while keeping essential information
  * - Default limits set to reasonable values (10 for search, 10 for deliveries)
  */
+
+type Client = ReturnType<typeof getPicnicClient>
+type Cart = Awaited<ReturnType<Client["cart"]["getCart"]>>
 
 // Helper function to ensure client is initialized
 async function ensureClientInitialized() {
@@ -72,56 +67,29 @@ const CART_MUTATION_ANNOTATIONS = {
 } as const
 
 // Helper function to filter cart data for LLM consumption
-function filterCartData(cart: unknown) {
-  if (!cart || typeof cart !== "object") return cart
-
-  const cartObj = cart as {
-    type?: string
-    id?: string
-    items?: Array<{
-      id?: string
-      display_price?: number
-      price?: number
-      items?: Array<{
-        id?: string
-        name?: string
-        unit_quantity?: string
-        price?: number
-        image_ids?: string[]
-        max_count?: number
-        decorators?: Array<{ type?: string; quantity?: number }>
-      }>
-    }>
-    total_count?: number
-    total_price?: number
-    checkout_total_price?: number
-    total_savings?: number
-  }
-
-  const filteredItems = cartObj.items?.map((orderLine) => ({
-    order_line_id: orderLine.id,
-    price: orderLine.display_price || orderLine.price,
-    articles: orderLine.items?.map((article) => ({
-      product_id: article.id,
-      name: article.name,
-      unit: article.unit_quantity,
-      price: article.price,
-      // How many of this article are in the cart. Picnic carries it in a QUANTITY decorator
-      // rather than a plain field; without it a caller cannot tell one unit from three, so it
-      // cannot check whether an ambiguous add actually landed (see mutateCart).
-      quantity: article.decorators?.find((d) => d.type === "QUANTITY")?.quantity ?? 1,
-      ...(article.image_ids?.length && { image_id: article.image_ids[0] }),
-    })),
-  }))
-
+function filterCartData(cart: Cart) {
   return {
-    type: cartObj.type,
-    id: cartObj.id,
-    items: filteredItems,
-    total_count: cartObj.total_count,
-    total_price: cartObj.total_price,
-    checkout_total_price: cartObj.checkout_total_price,
-    total_savings: cartObj.total_savings,
+    id: cart.id,
+    items: cart.items.map((item) => ({
+      order_line_id: item.id,
+      product_id: item.productId,
+      name: item.name,
+      unit: item.unitQuantity,
+      // Without it a caller cannot check whether an ambiguous add actually landed (see mutateCart).
+      quantity: item.quantity,
+      price: item.displayPrice,
+      ...(item.originalPrice !== null && { original_price: item.originalPrice }),
+      ...(item.imageId && { image_id: item.imageId }),
+      ...(item.isUnavailable && {
+        unavailable: true,
+        unavailable_reason: item.unavailableReason,
+      }),
+    })),
+    total_count: cart.totalCount,
+    checkout_total_price: cart.totalPrice,
+    deposit_total: cart.depositTotal,
+    total_savings: cart.promotionSavings,
+    minimum_order_value: cart.minimumOrderValue,
   }
 }
 
@@ -225,6 +193,77 @@ function extractPromotionsFromPage(page: unknown): PicnicPromotionProduct[] {
   return promotions
 }
 
+type ProductTile = NonNullable<
+  Awaited<ReturnType<Client["catalog"]["getSearchResults"]>>["products"]
+>["sections"][number]["products"][number]
+
+function uniqueTiles(sections: Array<{ products: ProductTile[] }>): ProductTile[] {
+  const tiles = sections.flatMap((section) => section.products)
+  return [...new Map(tiles.map((tile) => [tile.id, tile])).values()]
+}
+
+// A tile shows the brand apart from the name.
+function tileName(tile: ProductTile): string {
+  return [tile.brand, tile.namePrefix, tile.name].filter(Boolean).join(" ")
+}
+
+function extractSearchProducts(page: unknown) {
+  const products = new Map<string, UnknownRecord>()
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(visit)
+    if (!isRecord(node)) return
+    const unit = node.sellingUnit
+    if (isRecord(unit) && typeof unit.id === "string" && !products.has(unit.id)) {
+      products.set(unit.id, unit)
+    }
+    Object.values(node).forEach(visit)
+  }
+  visit(page)
+  return [...products.values()].map((unit) => ({
+    id: unit.id,
+    name: unit.name,
+    price: unit.display_price,
+    unit: unit.unit_quantity,
+    // Only include image_id if it exists, for potential image retrieval
+    ...(typeof unit.image_id === "string" && { image_id: unit.image_id }),
+  }))
+}
+
+// Fusion pages carry the full catalog name. picnic-api shortens it to what the app's tile shows
+// ("Zoo" for "Leibniz Zoo Dinkel & Hafer"), so it only reads the pages Picnic serves as RSC.
+async function searchProducts(client: Client, query: string) {
+  const loaded = await client.app.getPage(
+    `search-page-results?search_term=${encodeURIComponent(query)}`,
+  )
+  if (loaded.format === "fusion") return extractSearchProducts(loaded.page)
+  const { products } = await client.catalog.getSearchResults(query)
+  return uniqueTiles(products?.sections ?? []).map((tile) => ({
+    id: tile.id,
+    name: tileName(tile),
+    price: tile.displayPrice,
+    unit: tile.unitQuantity,
+    ...(tile.imageId && { image_id: tile.imageId }),
+  }))
+}
+
+async function fetchPromotions(client: Client) {
+  const loaded = await client.app.getPage("promo-page-root")
+  if (loaded.format === "fusion") return extractPromotionsFromPage(loaded.page)
+  const { sections } = await client.catalog.getPromotions()
+  return uniqueTiles(sections).map((tile) => {
+    const label = tile.labels.find(({ type }) => type === "PROMO")?.text
+    return {
+      product_id: tile.id,
+      name: tileName(tile),
+      price: tile.displayPrice,
+      unit: tile.unitQuantity,
+      ...(label && { promotion_label: label }),
+      ...(tile.originalPrice !== null && { original_price: tile.originalPrice }),
+      ...(tile.imageId && { image_id: tile.imageId }),
+    }
+  })
+}
+
 // Search products tool
 const searchInputSchema = z.object({
   query: z.string().describe("Search query for products"),
@@ -248,30 +287,20 @@ toolRegistry.register({
   handler: async (args) => {
     await ensureClientInitialized()
     const client = getPicnicClient()
-    const allResults = await client.catalog.search(args.query)
+    const allResults = await searchProducts(client, args.query)
 
     // Apply pagination
     const startIndex = args.offset || 0
     const limit = args.limit || 5
-    const paginatedResults = allResults.slice(startIndex, startIndex + limit)
-
-    // Filter results to only include essential data for LLM
-    const filteredResults = paginatedResults.map((product) => ({
-      id: product.id,
-      name: product.name,
-      price: product.display_price,
-      unit: product.unit_quantity,
-      // Only include image_id if it exists, for potential image retrieval
-      ...(product.image_id && { image_id: product.image_id }),
-    }))
+    const results = allResults.slice(startIndex, startIndex + limit)
 
     return {
       query: args.query,
-      results: filteredResults,
+      results,
       pagination: {
         offset: startIndex,
         limit,
-        returned: filteredResults.length,
+        returned: results.length,
         total: allResults.length,
         hasMore: startIndex + limit < allResults.length,
       },
@@ -304,32 +333,13 @@ toolRegistry.register({
   handler: async (args) => {
     await ensureClientInitialized()
     const client = getPicnicClient()
-    let pageId = "promo-page-all-promos-redirect"
-    let page: unknown
-    try {
-      page = await client.sendRequest("GET", `/pages/${pageId}`, null, true)
-    } catch (error) {
-      // Some storefronts (observed in DE) no longer expose the all-promos redirect.
-      // Their home page links directly to promo-page-root instead. Only fall back
-      // for this specific missing page, not authentication/network/server errors.
-      // picnic-api currently exposes the API message without an HTTP status.
-      if (!(error instanceof Error) || error.message !== `page with id '${pageId}' was not found`) {
-        throw error
-      }
-      pageId = "promo-page-root"
-      page = await client.sendRequest("GET", `/pages/${pageId}`, null, true)
-    }
-    const allPromotions = extractPromotionsFromPage(page)
+    const allPromotions = await fetchPromotions(client)
 
     const startIndex = args.offset ?? 0
     const limit = args.limit ?? 25
     const promotions = allPromotions.slice(startIndex, startIndex + limit)
 
     return {
-      source: {
-        pageId,
-        endpoint: `/pages/${pageId}`,
-      },
       promotions,
       pagination: {
         offset: startIndex,
@@ -389,7 +399,7 @@ toolRegistry.register({
   handler: async (args) => {
     await ensureClientInitialized()
     const client = getPicnicClient()
-    const details = await client.catalog.getProductDetails(args.productId)
+    const details = await client.catalog.getProduct(args.productId)
 
     if (args.full) {
       return details
@@ -436,15 +446,13 @@ toolRegistry.register({
 
 // Recipe tools
 //
-// Picnic recipes are "selling groups". Recipe detail comes from
-// /pages/selling-group-details-page?selling_group_id=<id>, and the cookbook /
-// recipe overview from /pages/cookbook-page-content. These page routes are
-// called directly via sendRequest because the picnic-api recipe.* page methods
-// target outdated ids (recipe-details-page-root) that the API answers with 404.
+// Picnic recipes are "selling groups". Details come from picnic-api, which reads the recipe page in
+// either format Picnic serves it. The lists below are Fusion pages parsed here, because picnic-api
+// has no method for the cookbook segments and the category pages.
 
 // Base URL for recipe/product image derivatives, derived from the API URL, e.g.
 // https://storefront-prod.de.picnicinternational.com/static/images
-function recipeImageBaseUrl(client: ReturnType<typeof getPicnicClient>): string {
+function recipeImageBaseUrl(client: Client): string {
   return client.url.replace(/\/api\/.*$/, "/static/images")
 }
 
@@ -452,12 +460,16 @@ const RECIPE_CATEGORY_INPUT_RE = /^(?:recipe[_-]cattree[_-])?[a-z0-9]+(?:[a-z0-9
 const RECIPE_CATEGORY_PAGE_ID_RE = /recipe[_-]cattree[_-][a-z0-9]+(?:[a-z0-9_-]*[a-z0-9])?/gi
 const RECIPE_CATEGORY_PREFIX_RE = /^recipe[_-]cattree[_-]/i
 
-async function fetchRecipePage(client: ReturnType<typeof getPicnicClient>, pageId: string) {
-  const page = await client.sendRequest("GET", `/pages/${pageId}`, null, true)
-  return { pageId, page }
+async function fetchRecipePage(client: Client, pageId: string) {
+  const loaded = await client.app.getPage(pageId)
+  // Fail loudly: the parsers would find nothing in an RSC page and report an empty list.
+  if (loaded.format !== "fusion") {
+    throw new Error(`Picnic serves page '${pageId}' in a format this server cannot read yet`)
+  }
+  return { pageId, page: loaded.page }
 }
 
-async function fetchRecipeListPage(client: ReturnType<typeof getPicnicClient>, category?: string) {
+async function fetchRecipeListPage(client: Client, category?: string) {
   if (!category) return fetchRecipePage(client, "cookbook-page-content")
 
   if (RECIPE_CATEGORY_PREFIX_RE.test(category)) {
@@ -497,7 +509,7 @@ function extractRecipeCategoryIds(page: unknown): string[] {
   return [...ids]
 }
 
-async function fetchCookbookRecipes(client: ReturnType<typeof getPicnicClient>) {
+async function fetchCookbookRecipes(client: Client) {
   const { page } = await fetchRecipeListPage(client)
   return parseRecipeList(page, { imageBaseUrl: recipeImageBaseUrl(client) })
 }
@@ -545,15 +557,14 @@ toolRegistry.register({
     await ensureClientInitialized()
     const client = getPicnicClient()
     const recipeId = await resolveRecipeId(args.recipe_url_or_id)
-    const page = await client.sendRequest(
-      "GET",
-      `/pages/selling-group-details-page?selling_group_id=${encodeURIComponent(recipeId)}`,
-      null,
-      true,
-    )
-    const parsed = parseSellingGroupRecipe(page, { imageBaseUrl: recipeImageBaseUrl(client) })
+    const [recipe, page] = await Promise.all([
+      client.recipe.getRecipe(recipeId),
+      client.app.getPage(
+        `selling-group-details-page?selling_group_id=${encodeURIComponent(recipeId)}`,
+      ),
+    ])
     const sourceUrl = buildRecipeSourceUrl(config.PICNIC_COUNTRY_CODE, recipeId)
-    return { recipeId, sourceUrl, ...parsed }
+    return { recipeId, sourceUrl, ...toRecipeResult(recipe, page, recipeImageBaseUrl(client)) }
   },
 })
 
@@ -650,12 +661,7 @@ toolRegistry.register({
     await ensureClientInitialized()
     const client = getPicnicClient()
     const recipeId = await resolveRecipeId(args.recipe_url_or_id)
-    await client.sendRequest(
-      "POST",
-      "/pages/task/recipe-saving",
-      { payload: { recipe_id: recipeId, saved_at: new Date().toISOString() } },
-      true,
-    )
+    await client.recipe.saveRecipe(recipeId)
     return { message: "Recipe saved", recipeId }
   },
 })
@@ -668,12 +674,7 @@ toolRegistry.register({
     await ensureClientInitialized()
     const client = getPicnicClient()
     const recipeId = await resolveRecipeId(args.recipe_url_or_id)
-    await client.sendRequest(
-      "POST",
-      "/pages/task/recipe-saving",
-      { payload: { recipe_id: recipeId, saved_at: null } },
-      true,
-    )
+    await client.recipe.unsaveRecipe(recipeId)
     return { message: "Recipe removed from cookbook", recipeId }
   },
 })
@@ -703,10 +704,8 @@ toolRegistry.register({
     await ensureClientInitialized()
     const client = getPicnicClient()
     const recipeId = await resolveRecipeId(args.recipe_url_or_id)
-    const payload: { selling_group_id: string; portions?: number } = { selling_group_id: recipeId }
-    if (args.portions !== undefined) payload.portions = args.portions
     await mutateCart("Adding the recipe to the cart", () =>
-      client.sendRequest("POST", "/pages/task/assign-selling-group-to-basket", { payload }, true),
+      client.recipe.addRecipeToCart(recipeId, { portions: args.portions }),
     )
     return {
       message: "Recipe added to cart",
@@ -729,12 +728,7 @@ toolRegistry.register({
     const client = getPicnicClient()
     const recipeId = await resolveRecipeId(args.recipe_url_or_id)
     await mutateCart("Removing the recipe from the cart", () =>
-      client.sendRequest(
-        "POST",
-        "/pages/task/remove-selling-group-from-basket",
-        { payload: { selling_group_id: recipeId } },
-        true,
-      ),
+      client.recipe.removeRecipeFromCart(recipeId),
     )
     return { message: "Recipe removed from cart", recipeId }
   },
@@ -748,20 +742,9 @@ const recipeIngredientsInputSchema = z.object({
     .describe("A Picnic recipe URL (any format) or a 24- or 32-character hex recipe ID."),
 })
 
-async function fetchRecipeIngredientsByRef(
-  client: ReturnType<typeof getPicnicClient>,
-  recipeUrlOrId: string,
-) {
+async function fetchRecipeIngredientsByRef(client: Client, recipeUrlOrId: string) {
   const recipeId = await resolveRecipeId(recipeUrlOrId)
-  const page = await client.sendRequest(
-    "GET",
-    `/pages/selling-group-details-page?selling_group_id=${encodeURIComponent(recipeId)}`,
-    null,
-    true,
-  )
-  const parsed = parseRecipeIngredients(page)
-  if (!parsed) throw new Error(`Could not find recipe ingredient data for ${recipeId}`)
-  return parsed
+  return toRecipeIngredients(await client.recipe.getRecipe(recipeId))
 }
 
 function getErrorMessage(error: unknown): string {
@@ -975,7 +958,7 @@ toolRegistry.register({
     return {
       message: "Delivery slot selected",
       slotId: args.slotId,
-      order: result,
+      cart: filterCartData(result),
     }
   },
 })
@@ -1003,7 +986,7 @@ toolRegistry.register({
   handler: async (args) => {
     await ensureClientInitialized()
     const client = getPicnicClient()
-    const allDeliveries = await client.delivery.getDeliveries(args.filter as string[])
+    const allDeliveries = await client.delivery.getDeliverySummaries(args.filter)
 
     // Apply pagination
     const startIndex = args.offset || 0
@@ -1061,8 +1044,9 @@ toolRegistry.register({
   handler: async (args) => {
     await ensureClientInitialized()
     const client = getPicnicClient()
-    const scenario = await client.delivery.getDeliveryScenario(args.deliveryId)
-    return scenario
+    const route = await client.delivery.getDeliveryRoute(args.deliveryId)
+    // The vehicle image is an inline base64 blob, useless to an LLM.
+    return { ...route, vehicleImageDataUrl: undefined }
   },
 })
 
@@ -1074,11 +1058,10 @@ toolRegistry.register({
   handler: async (args) => {
     await ensureClientInitialized()
     const client = getPicnicClient()
-    const result = await client.delivery.cancelDelivery(args.deliveryId)
+    await client.delivery.cancelDelivery(args.deliveryId)
     return {
       message: "Delivery cancelled",
       deliveryId: args.deliveryId,
-      result,
     }
   },
 })
@@ -1096,11 +1079,10 @@ toolRegistry.register({
   handler: async (args) => {
     await ensureClientInitialized()
     const client = getPicnicClient()
-    const result = await client.delivery.setDeliveryRating(args.deliveryId, args.rating)
+    await client.delivery.setDeliveryRating(args.deliveryId, args.rating)
     return {
       message: `Delivery rated ${args.rating}/10`,
       deliveryId: args.deliveryId,
-      result,
     }
   },
 })
@@ -1117,11 +1099,10 @@ toolRegistry.register({
   handler: async (args) => {
     await ensureClientInitialized()
     const client = getPicnicClient()
-    const result = await client.delivery.sendDeliveryInvoiceEmail(args.deliveryId)
+    await client.delivery.sendDeliveryInvoiceEmail(args.deliveryId)
     return {
       message: "Delivery invoice email sent",
       deliveryId: args.deliveryId,
-      result,
     }
   },
 })
@@ -1138,7 +1119,7 @@ toolRegistry.register({
   handler: async (args) => {
     await ensureClientInitialized()
     const client = getPicnicClient()
-    const orderStatus = await client.cart.getOrderStatus(args.orderId)
+    const orderStatus = await client.checkout.getOrderStatus(args.orderId)
     return orderStatus
   },
 })
@@ -1151,7 +1132,7 @@ toolRegistry.register({
   handler: async () => {
     await ensureClientInitialized()
     const client = getPicnicClient()
-    const user = await client.user.getUserDetails()
+    const user = await client.user.getUser()
     return user
   },
 })
@@ -1215,7 +1196,7 @@ toolRegistry.register({
   handler: async (args) => {
     await ensureClientInitialized()
     const client = getPicnicClient()
-    const details = await client.payment.getWalletTransactionDetails(args.transactionId as string)
+    const details = await client.payment.getWalletTransaction(args.transactionId)
     return details
   },
 })

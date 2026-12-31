@@ -38,7 +38,7 @@ Search for products in Picnic.
 
 #### `picnic_get_promotions`
 
-Get Picnic's current weekly promotions/deals from the app's promotions page. If the legacy all-promos redirect is unavailable, the tool uses the promotions overview (`promo-page-root`). The returned `source` identifies the page used; pagination counts products extracted from that page, not necessarily every product in linked offer groups.
+Get Picnic's current weekly promotions/deals from the app's promotions page. Pagination counts the products on that page, not necessarily every product in linked offer groups.
 
 **Parameters:**
 
@@ -222,7 +222,7 @@ Browse Picnic cookbook recipes. Without a `category`, this returns cookbook high
 
 #### `picnic_get_recipe`
 
-Fetch a Picnic recipe by URL or recipe ID.
+Fetch a Picnic recipe by URL or recipe ID: portions, times, ingredients, pantry staples, tools, tips, preparation steps and the user's own note.
 
 **Parameters:**
 

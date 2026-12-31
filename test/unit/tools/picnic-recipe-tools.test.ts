@@ -3,14 +3,17 @@ import type { ToolResult } from "../../../src/tools/registry.js"
 
 const mocks = vi.hoisted(() => ({
   initializePicnicClient: vi.fn(),
-  sendRequest: vi.fn(),
+  getPage: vi.fn(),
+  saveRecipe: vi.fn(),
+  unsaveRecipe: vi.fn(),
   verifyPicnic2FACode: vi.fn(),
 }))
 
 vi.mock("../../../src/utils/picnic-client.js", () => ({
   getPicnicClient: () => ({
     url: "https://storefront-prod.nl.picnicinternational.com/api/15",
-    sendRequest: mocks.sendRequest,
+    app: { getPage: mocks.getPage },
+    recipe: { saveRecipe: mocks.saveRecipe, unsaveRecipe: mocks.unsaveRecipe },
   }),
   initializePicnicClient: mocks.initializePicnicClient,
   saveSession: vi.fn(),
@@ -74,13 +77,11 @@ function categoryLink(pageId: string) {
 
 function recipeListPage(children: unknown[]) {
   return {
-    id: "cookbook-page-content",
-    body: {
-      type: "STATE_BOUNDARY",
-      child: {
-        type: "BLOCK",
-        children,
-      },
+    format: "fusion",
+    pageId: "cookbook-page-content",
+    page: {
+      id: "cookbook-page-content",
+      body: { type: "STATE_BOUNDARY", child: { type: "BLOCK", children } },
     },
   }
 }
@@ -98,7 +99,7 @@ describe("recipe tools", () => {
   })
 
   it("surfaces recipe category page IDs from the cookbook root", async () => {
-    mocks.sendRequest.mockResolvedValue(
+    mocks.getPage.mockResolvedValue(
       recipeListPage([
         recipeTile(RECIPE_A, "Quick chicken"),
         categoryLink("recipe_cattree_20minuten"),
@@ -110,24 +111,19 @@ describe("recipe tools", () => {
     const result = await toolRegistry.executeTool("picnic_browse_recipes", {})
     const payload = parseToolResult(result)
 
-    expect(mocks.sendRequest).toHaveBeenCalledWith(
-      "GET",
-      "/pages/cookbook-page-content",
-      null,
-      true,
-    )
+    expect(mocks.getPage).toHaveBeenCalledWith("cookbook-page-content")
     expect(payload.categories).toEqual(["recipe_cattree_20minuten", "recipe-cattree-jamie-oliver"])
   })
 
   it("falls back to the dash-form page ID when a bare category's underscore page is missing", async () => {
-    mocks.sendRequest.mockImplementation((method: string, path: string) => {
-      if (path === "/pages/recipe_cattree_jamie-oliver") {
+    mocks.getPage.mockImplementation((pageId: string) => {
+      if (pageId === "recipe_cattree_jamie-oliver") {
         throw new Error("page-template not found")
       }
-      if (path === "/pages/recipe-cattree-jamie-oliver") {
+      if (pageId === "recipe-cattree-jamie-oliver") {
         return recipeListPage([recipeTile(RECIPE_A, "Jamie chicken")])
       }
-      throw new Error(`Unexpected request: ${method} ${path}`)
+      throw new Error(`Unexpected page: ${pageId}`)
     })
 
     const toolRegistry = await loadTools()
@@ -136,37 +132,30 @@ describe("recipe tools", () => {
     })
     const payload = parseToolResult(result)
 
-    expect(mocks.sendRequest).toHaveBeenNthCalledWith(
-      1,
-      "GET",
-      "/pages/recipe_cattree_jamie-oliver",
-      null,
-      true,
-    )
-    expect(mocks.sendRequest).toHaveBeenNthCalledWith(
-      2,
-      "GET",
-      "/pages/recipe-cattree-jamie-oliver",
-      null,
-      true,
-    )
+    expect(mocks.getPage).toHaveBeenNthCalledWith(1, "recipe_cattree_jamie-oliver")
+    expect(mocks.getPage).toHaveBeenNthCalledWith(2, "recipe-cattree-jamie-oliver")
     expect(payload.pageId).toBe("recipe-cattree-jamie-oliver")
     expect(payload.recipes[0].recipeId).toBe(RECIPE_A)
   })
 
   it("passes full category page IDs through unchanged", async () => {
-    mocks.sendRequest.mockResolvedValue(recipeListPage([recipeTile(RECIPE_B, "Theme recipe")]))
+    mocks.getPage.mockResolvedValue(recipeListPage([recipeTile(RECIPE_B, "Theme recipe")]))
 
     const toolRegistry = await loadTools()
     await toolRegistry.executeTool("picnic_browse_recipes", {
       category: "recipe-cattree-jamie-oliver",
     })
 
-    expect(mocks.sendRequest).toHaveBeenCalledWith(
-      "GET",
-      "/pages/recipe-cattree-jamie-oliver",
-      null,
-      true,
+    expect(mocks.getPage).toHaveBeenCalledWith("recipe-cattree-jamie-oliver")
+  })
+
+  it("reports a page format it cannot read instead of an empty list", async () => {
+    mocks.getPage.mockResolvedValue({ format: "rsc", pageId: "cookbook-page-content", content: {} })
+
+    const toolRegistry = await loadTools()
+
+    await expect(toolRegistry.executeTool("picnic_browse_recipes", {})).rejects.toThrow(
+      /cannot read yet/,
     )
   })
 
@@ -179,7 +168,7 @@ describe("recipe tools", () => {
       )
     }
 
-    expect(mocks.sendRequest).not.toHaveBeenCalled()
+    expect(mocks.getPage).not.toHaveBeenCalled()
   })
 
   it("rejects empty recipe references before save or unsave calls Picnic", async () => {
@@ -192,6 +181,7 @@ describe("recipe tools", () => {
       toolRegistry.executeTool("picnic_unsave_recipe", { recipe_url_or_id: "" }),
     ).rejects.toThrow(/Invalid input/)
 
-    expect(mocks.sendRequest).not.toHaveBeenCalled()
+    expect(mocks.saveRecipe).not.toHaveBeenCalled()
+    expect(mocks.unsaveRecipe).not.toHaveBeenCalled()
   })
 })

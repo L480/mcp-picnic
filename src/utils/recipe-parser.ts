@@ -1,58 +1,12 @@
 /**
- * Picnic recipe parsing.
+ * Picnic recipe references and lists.
  *
- * Picnic models recipes as "selling groups" — a recipe id IS a
- * `selling_group_id`. The mobile API serves a recipe as a Fusion (PML) page at
- * `GET /pages/selling-group-details-page?selling_group_id=<id>`, and the
- * recipe/cookbook overview at `GET /pages/cookbook-page-content`. (The older
- * `recipe-details-page-root` / `recipe_id` route returns 404.)
- *
- * Extraction is structured-first and therefore language-agnostic: name,
- * description, hero image, portions and saved-state come from typed
- * `selling_group_*_data` fields embedded in the page's SUSPENSE `parameters`.
- * Ingredient lines and preparation steps are read from the rendered RICH_TEXT
- * stream, delimited by the localized "Zutaten/Ingrediënten/Ingrédients"
- * (ingredients) and "Zubereitung/Bereiding/Préparation/So wird's gemacht"
- * (instructions) section headers, with steps anchored on the per-step
- * "Schritt/Stap/Étape N" labels so unrelated product cards never leak in.
+ * Picnic models recipes as "selling groups": a recipe id IS a `selling_group_id`. The cookbook
+ * (`GET /pages/cookbook-page-content`) and the category pages are Fusion (PML) pages, parsed here.
  *
  * Cookbook tiles carry a typed `segment_type` (SAVED_RECIPES,
  * USER_DEFINED_RECIPES, NEW_RECIPES, …) used to group recipes by tab.
  */
-
-/** Structured recipe data extracted from a Picnic selling-group recipe page. */
-export interface ParsedRecipe {
-  name: string | null
-  description: string | null
-  /** Short marketing tag, e.g. "Schnell und einfach". */
-  qualityCue: string | null
-  prepTime: string | null
-  /** e.g. "20 min" (total). */
-  totalTime: string | null
-  /** e.g. "2 Portionen". */
-  servings: string | null
-  imageUrl: string | null
-  /** Whether the recipe is saved to the user's cookbook (when known). */
-  isSaved: boolean | null
-  /** Recipe ingredient lines, e.g. ["Paprika 1 Stk.", "Basmatireis 100 g"]. */
-  ingredients: string[]
-  /** "Bring your own" pantry items (the "Eigene Zutaten" line). */
-  pantryIngredients: string[]
-  /** Equipment needed (the "Du benötigst" line), e.g. ["Bratpfanne"]. */
-  tools: string[]
-  /** Editorial tips (the "Tipp" section), not cooking steps. */
-  tips: string[]
-  /** Preparation step texts in order. */
-  instructions: string[]
-}
-
-/** {@link ParsedRecipe} plus the identifiers needed to ingest it elsewhere. */
-export interface PicnicRecipeResult extends ParsedRecipe {
-  /** 24-char hex recipe id (a selling_group_id). */
-  recipeId: string
-  /** Canonical picnic.app recipe URL. */
-  sourceUrl: string
-}
 
 /** A single recipe entry from the cookbook / recipe overview. */
 export interface RecipeListItem {
@@ -169,7 +123,7 @@ export async function resolveRecipeId(input: string): Promise<string> {
 
 // ── Shared helpers ───────────────────────────────────────────────────────────
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
@@ -186,7 +140,7 @@ const SKIP_KEYS = new Set([
 ])
 
 /** Strip Picnic colour markup, markdown action links and emphasis from a line. */
-function cleanLine(line: string): string {
+export function cleanLine(line: string): string {
   return line
     .replace(/#\(#[0-9a-fA-F]{6}\)/g, "")
     .replace(/\[([^\]]+)\]\((?:action|app|https?):\/\/[^)]*\)/g, "$1")
@@ -198,133 +152,10 @@ function cleanLine(line: string): string {
     .trim()
 }
 
-// ── Localized section / label matchers ───────────────────────────────────────
-
-const INGREDIENT_HEADER_RE = /^(zutaten|ingredi[eë]nten|ingr[eé]dients?)$/i
-const INSTRUCTION_HEADER_RE =
-  /^(zubereitung(sschritte)?|anleitung|so wird.?s gemacht|bereiding(swijze)?|zo maak je het|pr[eé]paration|instructions?)$/i
-const STEP_LABEL_RE = /^(schritt|stap|[ée]tape|step)\s*\d+$/i
-const TIP_HEADER_RE = /^(tipps?|tips?|astuces?)$/i
 const TIME_RE = /\b\d+\s*min\b/i
-const TOTAL_TIME_RE = /\b(gesamt|insgesamt|total|totaal)\b/i
 const SERVINGS_RE = /\b(portion(en|s)?|porties|personen|personnes?)\b|\b\d+\s*pers\b/i
-// A clean servings *value* — a leading count plus a unit. Used to set the
-// servings field, so a nutrition header like "1 Portion des Originalrezepts
-// enthält ungefähr:" (which contains "Portion") is not mistaken for it.
-const SERVINGS_VALUE_RE = /^\d+\s*(portion(en|s)?|porties|personen|personnes?|pers\.?)$/i
-const NUMBER_ONLY_RE = /^\d+[.)]?$/
-const PANTRY_LINE_RE = /^(eigene zutaten|eigen recept|own ingredients|propres ingr[ée]dients?)\s*:\s*(.+)$/i
-const TOOLS_LINE_RE = /^(du ben[öo]tigst|je hebt nodig|you.?ll need|tu auras besoin)\s*:\s*(.+)$/i
-const BUTTON_WORDS = new Set([
-  "ansehen",
-  "hinzufügen",
-  "view",
-  "add",
-  "bekijken",
-  "toevoegen",
-  "voir",
-  "ajouter",
-])
 
-function splitMetaLine(value: string): string[] {
-  return value
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean)
-}
-
-// ── Structured (language-agnostic) extraction ────────────────────────────────
-
-interface StructuredRecipe {
-  name: string | null
-  description: string | null
-  qualityCue: string | null
-  imageId: string | null
-  imageNamespace: string | null
-  portions: number | null
-  isSaved: boolean | null
-}
-
-function collectStructured(page: unknown): StructuredRecipe {
-  const out: StructuredRecipe = {
-    name: null,
-    description: null,
-    qualityCue: null,
-    imageId: null,
-    imageNamespace: null,
-    portions: null,
-    isSaved: null,
-  }
-  const visit = (n: unknown): void => {
-    if (Array.isArray(n)) {
-      for (const x of n) visit(x)
-      return
-    }
-    if (!isRecord(n)) return
-
-    const title = n.selling_group_title_section_data
-    if (isRecord(title)) {
-      if (typeof title.name === "string") out.name = out.name ?? title.name
-      if (typeof title.description === "string")
-        out.description = out.description ?? title.description
-      if (typeof title.quality_cue === "string")
-        out.qualityCue = out.qualityCue ?? title.quality_cue
-    }
-
-    const header = n.selling_group_header_data
-    if (isRecord(header)) {
-      if (typeof header.is_saved === "boolean") out.isSaved = out.isSaved ?? header.is_saved
-      if (typeof header.sellable_name === "string") out.name = out.name ?? header.sellable_name
-      if (out.portions === null && typeof header.default_portions === "number")
-        out.portions = header.default_portions
-    }
-
-    const image = n.selling_group_image_data
-    if (isRecord(image)) {
-      const imgs = isRecord(image.images) ? image.images.images : undefined
-      if (Array.isArray(imgs)) {
-        const primary = imgs.find((x) => isRecord(x) && x.primary) ?? imgs[0]
-        if (isRecord(primary)) {
-          if (typeof primary.id === "string") out.imageId = out.imageId ?? primary.id
-          if (typeof primary.namespace === "string")
-            out.imageNamespace = out.imageNamespace ?? primary.namespace
-        }
-      }
-    }
-
-    if (typeof n.portions === "number") out.portions = n.portions
-
-    for (const v of Object.values(n)) visit(v)
-  }
-  visit(page)
-  return out
-}
-
-/** Collect cleaned RICH_TEXT lines in document order (skipping metadata keys). */
-function collectTextTokens(page: unknown): string[] {
-  const tokens: string[] = []
-  const visit = (n: unknown): void => {
-    if (Array.isArray(n)) {
-      for (const x of n) visit(x)
-      return
-    }
-    if (!isRecord(n)) return
-    if (n.type === "RICH_TEXT" && typeof n.markdown === "string") {
-      for (const raw of n.markdown.split("\n")) {
-        const value = cleanLine(raw)
-        if (value) tokens.push(value)
-      }
-    }
-    for (const [key, v] of Object.entries(n)) {
-      if (SKIP_KEYS.has(key)) continue
-      if (isRecord(v) || Array.isArray(v)) visit(v)
-    }
-  }
-  visit(page)
-  return tokens
-}
-
-function buildImageUrl(
+export function buildImageUrl(
   imageId: string | null,
   namespace: string | null,
   imageBaseUrl?: string,
@@ -337,142 +168,6 @@ function buildImageUrl(
 export interface ParseRecipeOptions {
   /** Base for recipe image URLs, e.g. `https://storefront-prod.de…/static/images`. */
   imageBaseUrl?: string
-}
-
-/**
- * Parse a Picnic selling-group recipe page into structured recipe data. Returns
- * an all-null/empty {@link ParsedRecipe} for unrecognized input rather than
- * throwing. Robust to personalized/scaled recipes, whose pages interleave
- * product cards, nutrition and allergen blocks with the recipe content.
- */
-export function parseSellingGroupRecipe(page: unknown, opts: ParseRecipeOptions = {}): ParsedRecipe {
-  const struct = collectStructured(page)
-  const result: ParsedRecipe = {
-    name: struct.name,
-    description: struct.description,
-    qualityCue: struct.qualityCue,
-    prepTime: null,
-    totalTime: null,
-    servings: struct.portions !== null ? String(struct.portions) : null,
-    imageUrl: buildImageUrl(struct.imageId, struct.imageNamespace, opts.imageBaseUrl),
-    isSaved: struct.isSaved,
-    ingredients: [],
-    pantryIngredients: [],
-    tools: [],
-    tips: [],
-    instructions: [],
-  }
-
-  const tokens = collectTextTokens(page)
-
-  // Section anchors. The instruction header must come AFTER the ingredient
-  // header, so a stray product-card "Zubereitung" tab does not hijack it.
-  let ingredientStart = -1
-  let tipStart = -1
-  const stepIdx: number[] = []
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i]
-    if (ingredientStart < 0 && INGREDIENT_HEADER_RE.test(t)) ingredientStart = i
-    if (STEP_LABEL_RE.test(t)) stepIdx.push(i)
-    if (tipStart < 0 && TIP_HEADER_RE.test(t)) tipStart = i
-  }
-  let instructionStart = -1
-  for (let i = 0; i < tokens.length; i++) {
-    if (INSTRUCTION_HEADER_RE.test(tokens[i]) && (ingredientStart < 0 || i > ingredientStart)) {
-      instructionStart = i
-      break
-    }
-  }
-
-  // Timing: only in the meta region (before the instructions/steps), so a step
-  // that mentions a duration isn't mistaken for the recipe time.
-  const metaEnd =
-    instructionStart >= 0 ? instructionStart : stepIdx.length > 0 ? stepIdx[0] : tokens.length
-  for (let i = 0; i < metaEnd; i++) {
-    const t = tokens[i]
-    if (!TIME_RE.test(t)) continue
-    const next = tokens[i + 1] ?? ""
-    if (TOTAL_TIME_RE.test(t) || TOTAL_TIME_RE.test(next)) result.totalTime = result.totalTime ?? t
-    else result.prepTime = result.prepTime ?? t
-  }
-
-  // Servings: a clean "N Portionen" value anywhere (the structured portion
-  // count from collectStructured is the fallback).
-  for (const t of tokens) {
-    if (SERVINGS_VALUE_RE.test(t)) {
-      result.servings = t
-      break
-    }
-  }
-
-  // Ingredients: between the ingredient header and the instruction header,
-  // splitting out the "Eigene Zutaten" (pantry) and "Du benötigst" (tools) lines.
-  const ingEnd = instructionStart >= 0 ? instructionStart : tokens.length
-  if (ingredientStart >= 0) {
-    for (let i = ingredientStart + 1; i < ingEnd; i++) {
-      const t = tokens[i]
-      if (NUMBER_ONLY_RE.test(t) || t.length < 2 || BUTTON_WORDS.has(t.toLowerCase())) continue
-      const pantry = PANTRY_LINE_RE.exec(t)
-      if (pantry) {
-        result.pantryIngredients.push(...splitMetaLine(pantry[2]))
-        continue
-      }
-      const tools = TOOLS_LINE_RE.exec(t)
-      if (tools) {
-        result.tools.push(...splitMetaLine(tools[2]))
-        continue
-      }
-      if (SERVINGS_RE.test(t)) continue
-      result.ingredients.push(t)
-    }
-  }
-
-  // Instructions: anchored on the "Schritt N" labels (robust); otherwise fall
-  // back to the text after the instruction header, stopping at the tips block.
-  if (stepIdx.length > 0) {
-    const bounds = [...stepIdx, tipStart >= 0 ? tipStart : tokens.length, tokens.length]
-    for (const si of stepIdx) {
-      const next = Math.min(...bounds.filter((b) => b > si))
-      const body: string[] = []
-      for (let k = si + 1; k < next; k++) {
-        const t = tokens[k]
-        if (
-          STEP_LABEL_RE.test(t) ||
-          SERVINGS_RE.test(t) ||
-          NUMBER_ONLY_RE.test(t) ||
-          t.length < 2 ||
-          BUTTON_WORDS.has(t.toLowerCase())
-        )
-          continue
-        body.push(t)
-      }
-      if (body.length > 0) result.instructions.push(body.join(" "))
-    }
-  } else if (instructionStart >= 0) {
-    for (let k = instructionStart + 1; k < tokens.length; k++) {
-      const t = tokens[k]
-      if (TIP_HEADER_RE.test(t)) break
-      if (
-        SERVINGS_RE.test(t) ||
-        NUMBER_ONLY_RE.test(t) ||
-        STEP_LABEL_RE.test(t) ||
-        t.length < 2 ||
-        BUTTON_WORDS.has(t.toLowerCase())
-      )
-        continue
-      result.instructions.push(t)
-    }
-  }
-
-  // Tips: editorial notes after the "Tipp" header.
-  if (tipStart >= 0) {
-    for (let k = tipStart + 1; k < tokens.length; k++) {
-      const t = tokens[k]
-      if (t.length >= 2 && !BUTTON_WORDS.has(t.toLowerCase())) result.tips.push(t)
-    }
-  }
-
-  return result
 }
 
 // ── Cookbook list parsing (grouped by segment) ───────────────────────────────

@@ -148,6 +148,17 @@ describe("picnic-client session persistence", () => {
       )
     })
 
+    it("should keep running without saving the session when login asks for a second factor", async () => {
+      vi.mocked(fs.readFile).mockRejectedValue(new Error("ENOENT"))
+      mockLogin.mockResolvedValue({ secondFactorAuthenticationRequired: true })
+
+      const { initializePicnicClient, getPicnicClient } = await importClient()
+
+      await expect(initializePicnicClient()).resolves.toBeUndefined()
+      expect(() => getPicnicClient()).not.toThrow()
+      expect(fs.writeFile).not.toHaveBeenCalledWith("picnic-session.json", expect.anything())
+    })
+
     it("should not re-initialize if already initialized", async () => {
       vi.mocked(fs.readFile).mockRejectedValue(new Error("ENOENT"))
       mockLogin.mockResolvedValue(undefined)
