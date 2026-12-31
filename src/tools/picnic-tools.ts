@@ -448,7 +448,7 @@ toolRegistry.register({
 //
 // Picnic recipes are "selling groups". Details come from picnic-api, which reads the recipe page in
 // either format Picnic serves it. The lists below are Fusion pages parsed here, because picnic-api
-// has no method for the cookbook segments and the category pages.
+// does not return the cookbook segments and uses other category IDs.
 
 // Base URL for recipe/product image derivatives, derived from the API URL, e.g.
 // https://storefront-prod.de.picnicinternational.com/static/images
