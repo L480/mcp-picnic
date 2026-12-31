@@ -76,6 +76,7 @@ class ResourceRegistry {
       if (error instanceof z.ZodError) {
         throw new Error(
           `Invalid arguments: ${error.issues.map((e) => `${e.path.join(".")}: ${e.message}`).join(", ")}`,
+          { cause: error },
         )
       }
       throw error
