@@ -38,14 +38,14 @@ Search for products in Picnic.
 
 #### `picnic_get_promotions`
 
-Get Picnic's current weekly promotions/deals from the app's promotions page. If the legacy all-promos redirect is unavailable, the tool uses the promotions overview (`promo-page-root`). The returned `source` identifies the page used; pagination counts products extracted from that page, not necessarily every product in linked offer groups.
+Get Picnic's current weekly promotions/deals from the app's promotions page. Pagination counts the products on that page, not necessarily every product in linked offer groups.
 
 **Parameters:**
 
 - `limit` (number, optional): Maximum number of promotions to return (1-100, default: 25)
 - `offset` (number, optional): Number of promotions to skip for pagination (default: 0)
 
-**Returns:** Promoted products with product ID, promotion ID, name, current price, unit, promotion label, original price when shown, image ID, and pagination metadata.
+**Returns:** Promoted products with product ID, promotion ID (when the page has it), name, current price, unit, promotion label, original price when shown, image ID, and pagination metadata.
 
 #### `picnic_get_suggestions`
 
@@ -83,7 +83,7 @@ Get product image data.
 
 #### ~~`picnic_get_categories`~~ (REMOVED)
 
-**This tool is not available** because `picnic-api` v4 removed the underlying `getCategories()` function. Category browsing would require a new Fusion page implementation.
+**This tool is not available.** This server has no tool for browsing product categories yet.
 
 ### Shopping Cart Management
 
@@ -222,7 +222,7 @@ Browse Picnic cookbook recipes. Without a `category`, this returns cookbook high
 
 #### `picnic_get_recipe`
 
-Fetch a Picnic recipe by URL or recipe ID.
+Fetch a Picnic recipe by URL or recipe ID: portions, times, ingredients, pantry staples, tools, tips, preparation steps and the user's own note.
 
 **Parameters:**
 
@@ -297,7 +297,7 @@ Fetch structured ingredients for multiple recipes.
 
 #### `picnic_build_shopping_list`
 
-Consolidate structured recipe ingredients into a shopping list.
+Consolidate structured recipe ingredients into a shopping list. Ingredients with an unknown price (`priceCents: null`) count as 0 in the totals.
 
 #### `picnic_find_meal_combinations`
 
@@ -305,7 +305,7 @@ Rank recipe combinations by shared non-pantry ingredients and optional budget.
 
 ### Other Removed Legacy Tools
 
-The legacy `picnic_get_lists`, `picnic_get_list`, and `picnic_get_mgm_details` tools are not available because `picnic-api` v4 removed their backing APIs.
+The legacy `picnic_get_lists`, `picnic_get_list`, and `picnic_get_mgm_details` tools are not available because `picnic-api` removed their backing APIs in v4.
 
 ## Usage Example
 

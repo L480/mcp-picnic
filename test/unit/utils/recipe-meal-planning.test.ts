@@ -2,76 +2,8 @@ import { describe, expect, it } from "vitest"
 import {
   buildShoppingList,
   findMealCombinations,
-  parseRecipeIngredients,
   type StructuredRecipeIngredients,
 } from "../../../src/utils/recipe-meal-planning.js"
-
-const RECIPE_ID = "0123456789abcdef01234567"
-
-function recipeContext(
-  overrides: Partial<{
-    recipe_id: string
-    recipe_name: string
-    portions: number
-    selling_units: Array<{
-      ingredient_id: string
-      selling_unit_id: string
-      quantity: number
-      checked: boolean
-    }>
-  }> = {},
-) {
-  return {
-    type: "PML",
-    analytics: {
-      contexts: [
-        {
-          data: {
-            recipe_id: RECIPE_ID,
-            recipe_name: "Rice pan",
-            portions: 2,
-            selling_units: [
-              {
-                ingredient_id: "ingredient-de",
-                selling_unit_id: "s-de",
-                quantity: 2,
-                checked: true,
-              },
-              {
-                ingredient_id: "ingredient-nl",
-                selling_unit_id: "s-nl",
-                quantity: 1,
-                checked: true,
-              },
-              {
-                ingredient_id: "ingredient-fr",
-                selling_unit_id: "s-fr",
-                quantity: 1,
-                checked: false,
-              },
-            ],
-            ...overrides,
-          },
-        },
-      ],
-    },
-  }
-}
-
-function productTile(ingredientId: string, markdowns: string[]) {
-  return {
-    type: "PML",
-    analytics: {
-      contexts: [{ schema: "iglu:com.picnic/product/1-0-0", data: { product_id: ingredientId } }],
-    },
-    pml: {
-      component: {
-        type: "STACK",
-        children: markdowns.map((markdown) => ({ type: "RICH_TEXT", markdown })),
-      },
-    },
-  }
-}
 
 function recipe(
   recipeId: string,
@@ -98,58 +30,6 @@ function ingredient(
     isPantryItem,
   }
 }
-
-describe("parseRecipeIngredients", () => {
-  it("extracts structured selling units and locale-neutral product display fields", () => {
-    const parsed = parseRecipeIngredients({
-      body: [
-        recipeContext(),
-        productTile("s-de", ["Paprika Mix", "500 g", "€2,49"]),
-        productTile("s-nl", ["Tomaten", "1 stuk nodig", "1.19"]),
-        productTile("s-fr", ["Riz basmati", "1 paquet", "2,05 €"]),
-      ],
-    })
-
-    expect(parsed).toEqual({
-      recipeId: RECIPE_ID,
-      recipeName: "Rice pan",
-      portions: 2,
-      ingredients: [
-        {
-          ingredientId: "ingredient-de",
-          sellingUnitId: "s-de",
-          name: "Paprika Mix",
-          packageInfo: "500 g",
-          priceCents: 249,
-          quantity: 2,
-          isPantryItem: false,
-        },
-        {
-          ingredientId: "ingredient-nl",
-          sellingUnitId: "s-nl",
-          name: "Tomaten",
-          packageInfo: "1 stuk nodig",
-          priceCents: 119,
-          quantity: 1,
-          isPantryItem: false,
-        },
-        {
-          ingredientId: "ingredient-fr",
-          sellingUnitId: "s-fr",
-          name: "Riz basmati",
-          packageInfo: "1 paquet",
-          priceCents: 205,
-          quantity: 1,
-          isPantryItem: true,
-        },
-      ],
-    })
-  })
-
-  it("returns null when the page does not contain recipe selling-unit analytics", () => {
-    expect(parseRecipeIngredients({ body: [productTile("ingredient", ["Tomatoes"])] })).toBeNull()
-  })
-})
 
 describe("buildShoppingList", () => {
   it("deduplicates per recipe, skips pantry items, and totals price times quantity", () => {

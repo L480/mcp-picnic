@@ -2,14 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
   getImage: vi.fn(),
-  search: vi.fn(),
+  getPage: vi.fn(),
   initializePicnicClient: vi.fn(),
 }))
 
 vi.mock("../../../src/utils/picnic-client.js", () => ({
   getPicnicClient: () => ({
-    catalog: { getImage: mocks.getImage, search: mocks.search },
-    sendRequest: vi.fn(),
+    app: { getPage: mocks.getPage },
+    catalog: { getImage: mocks.getImage },
   }),
   initializePicnicClient: mocks.initializePicnicClient,
   saveSession: vi.fn(),
@@ -73,7 +73,10 @@ describe("picnic_get_image", () => {
 
   it("still serializes ordinary object results as text", async () => {
     const { toolRegistry } = await import("../../../src/tools/registry.js")
-    mocks.search.mockResolvedValue([{ id: "s1", name: "Bananen", display_price: 169 }])
+    mocks.getPage.mockResolvedValue({
+      format: "fusion",
+      page: { sellingUnit: { id: "s1", name: "Bananen", display_price: 169 } },
+    })
 
     const result = await toolRegistry.executeTool("picnic_search", { query: "x", limit: 1 })
 

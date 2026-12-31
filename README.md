@@ -440,9 +440,10 @@ PICNIC_API_VERSION=15
 # Device identity sent to the Picnic API (optional)
 # Defaults are provided by the picnic-api library; override these only if
 # Picnic starts rejecting requests (e.g. 2FA codes not arriving) before the
-# library ships updated defaults.
-PICNIC_DEVICE_ID=3C417201548B2E3B
-PICNIC_AGENT="30100;1.228.1-15480;"
+# library ships updated defaults. Picnic picks the page format by the agent's app
+# version: with an older one, recipes come without tools and tips.
+# PICNIC_DEVICE_ID=3C417201548B2E3B
+# PICNIC_AGENT="30100;1.254.0-15635;"
 ```
 
 #### Country Configuration
@@ -647,7 +648,7 @@ The server provides comprehensive access to Picnic's functionality through 30+ s
 - **`picnic_get_product_details`** - Get detailed information about a specific product
 - **`picnic_get_image`** - Get product images in various sizes (tiny to extra-large)
 
-**Note**: `picnic_get_categories` is not available. The underlying `picnic-api` package removed `getCategories()` in v4; category browsing would need a new Fusion page implementation.
+**Note**: `picnic_get_categories` is not available. This server has no tool for browsing product categories yet.
 
 ### Recipe & Meal Planning
 

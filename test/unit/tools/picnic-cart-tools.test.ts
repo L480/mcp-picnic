@@ -17,7 +17,6 @@ vi.mock("../../../src/utils/picnic-client.js", () => ({
       clearCart: mocks.clearCart,
       getCart: mocks.getCart,
     },
-    sendRequest: vi.fn(),
   }),
   initializePicnicClient: mocks.initializePicnicClient,
   saveSession: vi.fn(),
@@ -28,7 +27,7 @@ function parseToolResult(result: ToolResult) {
   return JSON.parse(result.content[0].text ?? "")
 }
 
-const emptyCart = { type: "ORDER", id: "cart-1", items: [], total_count: 0 }
+const emptyCart = { id: "cart-1", items: [], totalCount: 0 }
 
 describe("picnic cart tools", () => {
   beforeEach(async () => {
@@ -132,54 +131,80 @@ describe("picnic cart tools", () => {
   })
 })
 
-describe("picnic_get_cart quantities", () => {
+describe("picnic_get_cart", () => {
   beforeEach(async () => {
     vi.clearAllMocks()
     await import("../../../src/tools/picnic-tools.js")
   })
 
-  // Without this the caller cannot verify whether an ambiguous add landed once or twice,
+  // Without the quantity the caller cannot verify whether an ambiguous add landed once or twice,
   // which is exactly what the mutation error message tells it to go and check.
-  it("surfaces the QUANTITY decorator as a quantity field", async () => {
+  it("lists each line with its quantity, prices and availability", async () => {
     const { toolRegistry } = await import("../../../src/tools/registry.js")
+    const line = {
+      id: "1871",
+      productId: "s1032332",
+      name: "Frosch Cremeseife",
+      unitQuantity: "500ml",
+      quantity: 2,
+      displayPrice: 510,
+      originalPrice: null,
+      imageId: "img",
+      isUnavailable: false,
+      unavailableReason: null,
+    }
     mocks.getCart.mockResolvedValue({
-      type: "ORDER",
-      id: "shopping_cart",
-      total_count: 2,
+      ...emptyCart,
+      totalCount: 3,
+      totalPrice: 700,
+      depositTotal: 25,
+      promotionSavings: 60,
+      minimumOrderValue: 4000,
       items: [
+        line,
         {
-          type: "ORDER_LINE",
-          id: "1871",
-          price: 510,
-          items: [
-            {
-              id: "s1032332",
-              name: "Frosch Cremeseife",
-              unit_quantity: "500ml",
-              price: 255,
-              decorators: [
-                { type: "QUANTITY", quantity: 2 },
-                { type: "UNIT_QUANTITY", unit_quantity_text: "500ml" },
-              ],
-            },
-          ],
+          ...line,
+          id: "1872",
+          quantity: 1,
+          displayPrice: 190,
+          originalPrice: 250,
+          imageId: null,
+          isUnavailable: true,
+          unavailableReason: "OUT_OF_STOCK",
         },
       ],
     })
 
     const cart = parseToolResult(await toolRegistry.executeTool("picnic_get_cart", {}))
-    expect(cart.items[0].articles[0].quantity).toBe(2)
-  })
-
-  it("defaults to 1 when no QUANTITY decorator is present", async () => {
-    const { toolRegistry } = await import("../../../src/tools/registry.js")
-    mocks.getCart.mockResolvedValue({
-      type: "ORDER",
-      id: "shopping_cart",
-      items: [{ id: "1", price: 255, items: [{ id: "s1", name: "x", price: 255 }] }],
+    const expected = {
+      order_line_id: "1871",
+      product_id: "s1032332",
+      name: "Frosch Cremeseife",
+      unit: "500ml",
+      quantity: 2,
+      price: 510,
+      image_id: "img",
+    }
+    const { image_id: _imageId, ...withoutImage } = expected
+    expect(cart).toEqual({
+      id: "cart-1",
+      items: [
+        expected,
+        {
+          ...withoutImage,
+          order_line_id: "1872",
+          quantity: 1,
+          price: 190,
+          original_price: 250,
+          unavailable: true,
+          unavailable_reason: "OUT_OF_STOCK",
+        },
+      ],
+      total_count: 3,
+      checkout_total_price: 700,
+      deposit_total: 25,
+      total_savings: 60,
+      minimum_order_value: 4000,
     })
-
-    const cart = parseToolResult(await toolRegistry.executeTool("picnic_get_cart", {}))
-    expect(cart.items[0].articles[0].quantity).toBe(1)
   })
 })

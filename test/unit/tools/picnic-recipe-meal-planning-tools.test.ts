@@ -3,11 +3,11 @@ import type { ToolResult } from "../../../src/tools/registry.js"
 
 const mocks = vi.hoisted(() => ({
   initializePicnicClient: vi.fn(),
-  sendRequest: vi.fn(),
+  getRecipe: vi.fn(),
 }))
 
 vi.mock("../../../src/utils/picnic-client.js", () => ({
-  getPicnicClient: () => ({ sendRequest: mocks.sendRequest }),
+  getPicnicClient: () => ({ recipe: { getRecipe: mocks.getRecipe } }),
   initializePicnicClient: mocks.initializePicnicClient,
   saveSession: vi.fn(),
 }))
@@ -19,51 +19,20 @@ function parseToolResult(result: ToolResult) {
   return JSON.parse(result.content[0].text ?? "")
 }
 
-function recipePage(recipeId: string, recipeName: string) {
+function recipe(id: string, name: string) {
   return {
-    body: [
+    id,
+    name,
+    portions: 2,
+    ingredients: [
       {
-        type: "PML",
-        analytics: {
-          contexts: [
-            {
-              data: {
-                recipe_id: recipeId,
-                recipe_name: recipeName,
-                portions: 2,
-                selling_units: [
-                  {
-                    ingredient_id: `ingredient-${recipeId}`,
-                    selling_unit_id: `s-${recipeId}`,
-                    quantity: 2,
-                    checked: true,
-                  },
-                ],
-              },
-            },
-          ],
-        },
-      },
-      {
-        type: "PML",
-        analytics: {
-          contexts: [
-            {
-              schema: "iglu:com.picnic/product/1-0-0",
-              data: { product_id: `s-${recipeId}` },
-            },
-          ],
-        },
-        pml: {
-          component: {
-            type: "STACK",
-            children: [
-              { type: "RICH_TEXT", markdown: `${recipeName} ingredient` },
-              { type: "RICH_TEXT", markdown: "500 g" },
-              { type: "RICH_TEXT", markdown: "€1,25" },
-            ],
-          },
-        },
+        ingredientId: `ingredient-${id}`,
+        sellingUnitId: `s-${id}`,
+        name: `${name} ingredient`,
+        unitQuantity: "500 g",
+        price: 125,
+        quantity: 2,
+        checked: true,
       },
     ],
   }
@@ -82,20 +51,15 @@ describe("recipe meal-planning tools", () => {
     vi.clearAllMocks()
   })
 
-  it("fetches structured recipe ingredients by URL and requests the encoded selling-group page", async () => {
-    mocks.sendRequest.mockResolvedValue(recipePage(RECIPE_A, "Recipe A"))
+  it("fetches structured recipe ingredients by URL", async () => {
+    mocks.getRecipe.mockResolvedValue(recipe(RECIPE_A, "Recipe A"))
 
     const { toolRegistry } = await loadTools()
     const result = await toolRegistry.executeTool("picnic_get_recipe_ingredients", {
       recipe_url_or_id: `https://picnic.app/de/rezepte/${RECIPE_A}/recipe-a`,
     })
 
-    expect(mocks.sendRequest).toHaveBeenCalledWith(
-      "GET",
-      `/pages/selling-group-details-page?selling_group_id=${encodeURIComponent(RECIPE_A)}`,
-      null,
-      true,
-    )
+    expect(mocks.getRecipe).toHaveBeenCalledWith(RECIPE_A)
     expect(parseToolResult(result)).toEqual({
       recipeId: RECIPE_A,
       recipeName: "Recipe A",
@@ -115,9 +79,9 @@ describe("recipe meal-planning tools", () => {
   })
 
   it("returns successes and per-input errors when fetching multiple recipe ingredients", async () => {
-    mocks.sendRequest.mockImplementation((method: string, path: string) => {
-      if (path.includes(RECIPE_B)) throw new Error("Recipe unavailable")
-      return recipePage(RECIPE_A, "Recipe A")
+    mocks.getRecipe.mockImplementation(async (id: string) => {
+      if (id === RECIPE_B) throw new Error("Recipe unavailable")
+      return recipe(RECIPE_A, "Recipe A")
     })
 
     const { toolRegistry } = await loadTools()
