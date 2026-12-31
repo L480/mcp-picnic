@@ -57,6 +57,7 @@ async function mutateCart<T>(action: string, mutation: () => Promise<T>): Promis
       `${action} failed: ${message}. The cart may still have been modified — ` +
         `call picnic_get_cart to check the current contents before retrying, ` +
         `because retrying can apply the change a second time.`,
+      { cause: error },
     )
   }
 }

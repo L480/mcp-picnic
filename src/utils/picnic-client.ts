@@ -109,7 +109,9 @@ export async function verifyPicnic2FACode(
         if (error instanceof Error && !(error instanceof SyntaxError)) {
           throw error
         }
-        throw new Error(`2FA verification failed: ${response.status} ${response.statusText}`)
+        throw new Error(`2FA verification failed: ${response.status} ${response.statusText}`, {
+          cause: error,
+        })
       }
     }
 
@@ -122,7 +124,7 @@ export async function verifyPicnic2FACode(
     return { authKey }
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") {
-      throw new Error(`2FA verification timed out after ${timeoutMs}ms`)
+      throw new Error(`2FA verification timed out after ${timeoutMs}ms`, { cause: error })
     }
     throw error
   } finally {
