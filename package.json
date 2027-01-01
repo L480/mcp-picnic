@@ -48,7 +48,7 @@
     "@types/cors": "^2.8.19",
     "@types/express": "^4.17.21",
     "@types/node": "^26.6.12",
-    "dotenv": "^16.5.0",
+    "dotenv": "^18.0.10",
     "esbuild": "^0.28.2",
     "eslint": "^10.17.0",
     "eslint-plugin-perfectionist": "^5.14.0",
