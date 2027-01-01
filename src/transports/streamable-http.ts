@@ -494,7 +494,7 @@ export class StreamableHttpServer extends BaseTransportServer {
     })
 
     // Add session cleanup endpoint (for debugging/admin)
-    this.app.delete("/sessions/:sessionId", (req: Request, res: Response) => {
+    this.app.delete("/sessions/:sessionId", (req: Request<{ sessionId: string }>, res: Response) => {
       const { sessionId } = req.params
       this.cleanupSession(sessionId)
       res.status(204).send()
